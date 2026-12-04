@@ -154,7 +154,14 @@ namespace CloneDroneAP
     {
         // --- Config (remplie par HandleSession) ---
         public static bool Active = false;        // système de scrap actif (goal Scrap Collector ou Scrap Anywhere)
-        public static long RequiredScrap = 0;
+        public static long RequiredScrap = 0;     // but réel (déjà multiplié par le Scrap Scale)
+
+        // --- Scrap Scale (difficulté) : 0 = 1.0x, 1 = 2.5x, 2 = 5.0x ---
+        // Doit rester synchronisé avec items.py (SCRAP_BASE_RANGE / SCRAP_BOOST_VALUES) et locations.py (SCRAP_SCALE_X10).
+        public static int ScrapScale = 0;
+        static readonly int[] ScaleX10 = { 10, 25, 50 };          // multiplicateur du but, x10 (pas de flottant)
+        static readonly int[] BaseMinPercent = { 50, 30, 10 };    // plage de scrap par kill (% de la valeur de base), avant boosts
+        static readonly int[] BaseMaxPercent = { 150, 100, 50 };
 
         // --- État ---
         // Earned = scrap GAGNÉS en tuant (validés ; persistés côté client et rendus par "USED:Scrap:" après un redémarrage).
@@ -175,6 +182,14 @@ namespace CloneDroneAP
         public static int MoreScrapCount = 0;             // +1x sur tous les kills (appliqué en même temps que mult et multiplier)
         public static int ComboTimeCount = 0;             // +0.5 s par combo (kill) et +1 s sur les 10 s de reprise, par exemplaire
         public static int PlainScrapCount = 0;            // +1 scrap par kill, avant les multiplicateurs
+        // Boosts Min / Max de la plage de scrap par kill (en points de %, 0.1x = 10 points) : recomptés à chaque SESSION
+        public static int MinBoostCount = 0;              // "Min Scrap Boost" : +0.1x sur le Min
+        public static int MaxBoostCount = 0;              // "Max Scrap Boost" : +0.1x sur le Max
+        public static int MinMaxBoostCount = 0;           // "Progressive Min+Max Scrap Boost" : +0.1x sur le Min ET le Max
+        public static int SmallMinBoostCount = 0;         // "Small Min Scrap Boost" : +0.05x sur le Min
+        public static int SmallMaxBoostCount = 0;         // "Small Max Scrap Boost" : +0.05x sur le Max
+        public static int MinPercent { get { return Math.Max(1, BaseMinPercent[ScrapScale] + 10 * (MinBoostCount + MinMaxBoostCount) + 5 * SmallMinBoostCount); } }
+        public static int MaxPercent { get { return Math.Max(MinPercent, BaseMaxPercent[ScrapScale] + 10 * (MaxBoostCount + MinMaxBoostCount) + 5 * SmallMaxBoostCount); } }
         public static long CoopAdjust = 0;                // co-op : scrap reçus des AUTRES joueurs co-op (donné par le client, jamais négatif : on garde 100 % des siens)
         static float ComboKillSeconds { get { return 5f + 0.5f * ComboTimeCount; } }     // un kill garantit au moins 5 s de combo
         static float ComboResumeSeconds { get { return 10f + 1f * ComboTimeCount; } }    // hors combat, le chrono est tenu à 10 s
@@ -245,13 +260,20 @@ namespace CloneDroneAP
                 { EnemyType.Sawberus, 6 }
             };
 
-        // tier : dizaines du nombre envoyé par le client (0 = inactif, 1 = 100k, 2 = 1000k, 3 = 10000k)
-        public static void Configure(bool goalMode, int tier, bool newRun)
+        // tens : dizaines du nombre envoyé par le client (0 = inactif).
+        //   palier = (tens - 1) % 3 + 1 : 1 = 100k, 2 = 1000k, 3 = 10000k (scrap AVANT échelle)
+        //   échelle = (tens - 1) / 3    : 0 = 1.0x (tens 1..3), 1 = 2.5x (+30 : tens 4..6), 2 = 5.0x (+60 : tens 7..9)
+        //   ex. 40 -> tens 4 -> palier 1 + échelle 2.5x = 250k
+        public static void Configure(bool goalMode, int tens, bool newRun)
         {
-            Active = tier > 0;
-            RequiredScrap = tier == 1 ? 100000L : tier == 2 ? 1000000L : tier == 3 ? 10000000L : 0L;
+            Active = tens > 0;
+            int tier = tens > 0 ? (tens - 1) % 3 + 1 : 0;
+            ScrapScale = tens > 0 ? Mathf.Clamp((tens - 1) / 3, 0, 2) : 0;
+            long baseRequired = tier == 1 ? 100000L : tier == 2 ? 1000000L : tier == 3 ? 10000000L : 0L;
+            RequiredScrap = baseRequired * ScaleX10[ScrapScale] / 10L;
             Bonus = 0;
             ComboStrengthCount = 0; MoreScrapCount = 0; ComboTimeCount = 0; PlainScrapCount = 0; CoopAdjust = 0;
+            MinBoostCount = 0; MaxBoostCount = 0; MinMaxBoostCount = 0; SmallMinBoostCount = 0; SmallMaxBoostCount = 0;
             if (newRun) { Earned = 0; Pending = 0; }
             multiplier = 1f;
             comboRemaining = 0f;
@@ -264,10 +286,10 @@ namespace CloneDroneAP
             byte leo;
             if (!score_list.TryGetValue(type, out leo) || leo == 0) leo = 1;
             int baseScrap = (1 << (leo + 1)) + PlainScrapCount;                // 4 .. 128 (+1 par "Plain Scrap Gain", avant les multiplicateurs)
-            float mult = UnityEngine.Random.Range(100, 201) / 100f;
+            float mult = UnityEngine.Random.Range(MinPercent, MaxPercent + 1) / 100f;   // 1.0x : 50-150 % de base (100-200 % avec tous les boosts)
             mult *= LevelManager.Instance.GetNumberOfLevelsWon() * 0.05f + 1f;
             comboRemaining = Math.Max(comboRemaining, ComboKillSeconds);       // (l'expiration est gérée par Tick)
-            Pending += Math.Max(0L, (long)((baseScrap * (mult * multiplier)) * (1 + (MoreScrapCount * 0.5f))));
+            Pending += Math.Max(1L, (long)((baseScrap * (mult * multiplier)) * (1 + (MoreScrapCount * 0.5f))));
             multiplier += leo / 10f + 0.1f * ComboStrengthCount;                                  // "Combo Strength" : +0.1x par kill, par exemplaire
         }
 
@@ -1323,7 +1345,7 @@ namespace CloneDroneAP
 
         public static float WeaponMultiplier
         {
-            get { return Mathf.Pow(1.076f, betterWeapon); }//3x si 15
+            get { return Mathf.Pow(1.036f, betterWeapon); }//3x si 15
         }
         public static int betterEnergy = 0;
 
@@ -1431,10 +1453,10 @@ namespace CloneDroneAP
             }
 
             GameFlowManager flow = Singleton<GameFlowManager>.Instance;
-            bool inCombat = flow != null && flow.IsInCombat();
+            bool inCombat = flow != null && flow.IsInCombat() && !flow.HasWonRound();
 
             // IsInCombat() reste vrai quelques secondes après la victoire d'un round : on exige aussi !HasWonRound() (même instance)
-            ScrapCollector.Tick(Time.deltaTime, inCombat && !flow.HasWonRound());
+            ScrapCollector.Tick(Time.deltaTime, inCombat);
 
             ReapplyWeaponBoostIfNeeded();
 
@@ -1573,7 +1595,8 @@ namespace CloneDroneAP
             CurrentRoomName = parts[1].Trim();
             string[] goalParts = parts[2].Trim().ToLower().Split(':');
             CurrentGoal = goalParts[0];
-            // Le nombre après ":" = keys_mode (unités, 0..2) + 10 x palier de scrap (dizaines : 1 = 100k, 2 = 1000k, 3 = 10000k)
+            // Le nombre après ":" = keys_mode (unités, 0..2) + 10 x (palier de scrap + 3 x échelle) (dizaines : 1 = 100k, 2 = 1000k, 3 = 10000k ;
+            // +3 en 2.5x, +6 en 5.0x : voir ScrapCollector.Configure)
             int sessionRaw = 0;
             if (goalParts.Length > 1) int.TryParse(goalParts[1], out sessionRaw);
             KeysMode = Mathf.Clamp(sessionRaw % 10, 0, 2);
@@ -1670,6 +1693,11 @@ namespace CloneDroneAP
             if (itemName == "More Scrap") { ScrapCollector.MoreScrapCount++; return; }
             if (itemName == "Combo Time") { ScrapCollector.ComboTimeCount++; return; }
             if (itemName == "Plain Scrap Gain") { ScrapCollector.PlainScrapCount++; return; }
+            if (itemName == "Min Scrap Boost") { ScrapCollector.MinBoostCount++; return; }
+            if (itemName == "Max Scrap Boost") { ScrapCollector.MaxBoostCount++; return; }
+            if (itemName == "Progressive Min+Max Scrap Boost") { ScrapCollector.MinMaxBoostCount++; return; }
+            if (itemName == "Small Min Scrap Boost") { ScrapCollector.SmallMinBoostCount++; return; }
+            if (itemName == "Small Max Scrap Boost") { ScrapCollector.SmallMaxBoostCount++; return; }
 
             if (itemName == "Small Scrap")
             {
@@ -2104,7 +2132,7 @@ namespace CloneDroneAP
         {
             __state = __instance.ImpactMultiplier;
             if (__instance.Owner != null && __instance.Owner.IsMainPlayer())
-                __instance.ImpactMultiplier = __state * Plugin.WeaponMultiplier * 1.25f;
+                __instance.ImpactMultiplier = __state * Plugin.WeaponMultiplier * 1.75f;
         }
 
         static System.Exception Finalizer(HammerImpactMeleeArea __instance, float __state, System.Exception __exception)
@@ -2150,7 +2178,7 @@ namespace CloneDroneAP
                 _baseScale.Add(wm, boxed);
             }
             // l'épée ne grossit jamais au-delà de x3, quel que soit le nombre de Progressive Weapon Boost
-            wm.transform.localScale = (Vector3)boxed * Mathf.Min(3f, Plugin.WeaponMultiplier * 0.8f);
+            wm.transform.localScale = (Vector3)boxed * Math.Max(1, Math.Min(3f, Plugin.WeaponMultiplier * 0.5f));
         }
 
         [HarmonyPatch(typeof(ArrowProjectile), "StartFlying",
@@ -2176,7 +2204,7 @@ namespace CloneDroneAP
                 }
 
                 bool fromPlayer = owner != null && owner.IsMainPlayer();
-                __instance.VelocityMagnitude = (float)boxed * (fromPlayer ? (Plugin.WeaponMultiplier * 1.2f) : 1f);
+                __instance.VelocityMagnitude = (float)boxed * (fromPlayer ? (Math.Min(5f, Plugin.WeaponMultiplier * 1.2f)) : 1f);
             }
         }
 
@@ -2203,7 +2231,7 @@ namespace CloneDroneAP
                     _animators.AddRange(__instance.GetComponentsInChildren<Animator>(true));
                 }
 
-                float mult = Plugin.WeaponMultiplier;
+                float mult = Math.Min(5f, Plugin.WeaponMultiplier);
                 for (int i = 0; i < _animators.Count; i++)
                 {
                     Animator a = _animators[i];
@@ -2986,7 +3014,7 @@ namespace CloneDroneAP
                 // Réduit le temps de cooldown proportionnellement au boost de la lance
                 if (Plugin.betterWeapon > 0)
                 {
-                    __result /= Plugin.WeaponMultiplier;
+                    __result /= Math.Min(5f, Plugin.WeaponMultiplier);
                 }
             }
         }

@@ -114,16 +114,17 @@ item_table["Progressive Weapon Boost"] = ItemData(BASE_ITEM_ID + 73, ItemClassif
 item_table["Scrap"] = ItemData(BASE_ITEM_ID + 74, ItemClassification.filler)
 item_table["Big Scrap"] = ItemData(BASE_ITEM_ID + 75, ItemClassification.filler)
 
-# Mode scrap (Scrap Collector ou Scrap Anywhere) : 2 items de progression et 2 fillers.
-# Combo Strength / More Scrap : plusieurs exemplaires selon le scrap requis (voir scrap_progression_copies).
+# Mode scrap (Scrap Collector ou Scrap Anywhere) : 2 items de progression, 1 item normal (Plain Scrap Gain) et 1 filler.
+# Combo Strength / More Scrap : plusieurs exemplaires selon le scrap requis (voir scrap_item_copies).
 # Combo Strength : +0.1x de multiplicateur de combo par kill. More Scrap : +1x sur tous les kills.
 # Combo Time : +0.5 s par combo (kill) et +1 s sur les 10 s de reprise, par exemplaire. Plain Scrap Gain : +1 scrap par kill, avant les multiplicateurs.
 item_table["Combo Strength"] = ItemData(BASE_ITEM_ID + 76, ItemClassification.progression)
 item_table["More Scrap"] = ItemData(BASE_ITEM_ID + 77, ItemClassification.progression)
 item_table["Combo Time"] = ItemData(BASE_ITEM_ID + 78, ItemClassification.filler)
-item_table["Plain Scrap Gain"] = ItemData(BASE_ITEM_ID + 79, ItemClassification.filler)
+# Plain Scrap Gain n'est plus un filler : item normal (useful), exemplaires forcés selon le scrap requis (SCRAP_ITEM_COPIES).
+item_table["Plain Scrap Gain"] = ItemData(BASE_ITEM_ID + 79, ItemClassification.useful)
 
-# "Small Scrap" : filler quasi inutile. Scrap actif : +10 scrap (valeur dupliquée dans client.py et Class1.cs). Scrap inactif : rien.
+# "Small Scrap" : filler quasi inutile. Toujours LOCAL (jamais envoyé dans un autre monde : voir generate_early dans __init__.py). Scrap actif : +10 scrap (valeur dupliquée dans client.py et Class1.cs). Scrap inactif : rien.
 # Il remplace les Free Clone / Progressive Weapon Boost / Progressive Energy Boost au-delà de FILLER_CAPS, et entre dans
 # la liste des fillers (poids SMALL_SCRAP_WEIGHT) dès que le joueur a plus de SMALL_SCRAP_LOCATION_THRESHOLD locations.
 SMALL_SCRAP = "Small Scrap"
@@ -132,19 +133,87 @@ SMALL_SCRAP_LOCATION_THRESHOLD = 1075
 SMALL_SCRAP_WEIGHT = 5
 item_table[SMALL_SCRAP] = ItemData(BASE_ITEM_ID + 80, ItemClassification.filler)
 
+# --- Boosts de scrap (Min / Max) : seulement avec le système de scrap actif ---
+# Le jeu donne le scrap d'un kill entre un MIN % et un MAX % de la valeur de base (50 % - 150 % en 1.0x).
+# Chaque boost relève ces bornes (+0.1x = +10 points). Les valeurs et les plages de base sont dupliquées dans Class1.cs.
+#   Min Scrap Boost / Max Scrap Boost                 : +0.1x sur la borne Min / Max      (item normal = "useful")
+#   Small Min Scrap Boost / Small Max Scrap Boost     : +0.05x sur la borne Min / Max      (item normal = "useful")
+#   Progressive Min+Max Scrap Boost                   : +0.1x sur les DEUX bornes          (progression)
+MIN_SCRAP, MAX_SCRAP = "Min Scrap Boost", "Max Scrap Boost"
+MIN_SCRAP_SMALL, MAX_SCRAP_SMALL = "Small Min Scrap Boost", "Small Max Scrap Boost"
+MINMAX_SCRAP = "Progressive Min+Max Scrap Boost"
+item_table[MIN_SCRAP] = ItemData(BASE_ITEM_ID + 81, ItemClassification.useful)
+item_table[MAX_SCRAP] = ItemData(BASE_ITEM_ID + 82, ItemClassification.useful)
+item_table[MINMAX_SCRAP] = ItemData(BASE_ITEM_ID + 83, ItemClassification.progression)
+item_table[MIN_SCRAP_SMALL] = ItemData(BASE_ITEM_ID + 84, ItemClassification.useful)
+item_table[MAX_SCRAP_SMALL] = ItemData(BASE_ITEM_ID + 85, ItemClassification.useful)
+
+SCRAP_BOOST_ITEMS = (MIN_SCRAP, MAX_SCRAP, MINMAX_SCRAP, MIN_SCRAP_SMALL, MAX_SCRAP_SMALL)
+
+# item -> (bonus Min, bonus Max)
+SCRAP_BOOST_VALUES: Dict[str, Tuple[float, float]] = {
+    MIN_SCRAP:       (0.10, 0.0),
+    MAX_SCRAP:       (0.0, 0.10),
+    MINMAX_SCRAP:    (0.10, 0.10),
+    MIN_SCRAP_SMALL: (0.05, 0.0),
+    MAX_SCRAP_SMALL: (0.0, 0.05),
+}
+
+# Plage de scrap de base (min, max) selon l'échelle (index de l'option scrap_scale) : 1.0x / 2.5x / 5.0x.
+SCRAP_BASE_RANGE: Dict[int, Tuple[float, float]] = {0: (0.50, 1.50), 1: (0.30, 1.00), 2: (0.10, 0.50)}
+
+# Exemplaires dans le pool selon l'échelle.
+#   1.0x : 8 items à +0.1                         -> +0.5 sur chaque borne  (50-150 % devient 100-200 %)
+#   2.5x : 6 items à +0.1 et 4 items à +0.05      -> +0.5 sur chaque borne  (30-100 % devient 80-150 %)
+#   5.0x : 4 items à +0.1 et 6 items à +0.05      -> +0.45 sur chaque borne (10-50 % devient 55-95 %)
+SCRAP_BOOST_COPIES: Dict[int, Dict[str, int]] = {
+    0: {MIN_SCRAP: 3, MAX_SCRAP: 3, MINMAX_SCRAP: 2},
+    1: {MIN_SCRAP: 2, MAX_SCRAP: 2, MINMAX_SCRAP: 2, MIN_SCRAP_SMALL: 2, MAX_SCRAP_SMALL: 2},
+    2: {MIN_SCRAP: 1, MAX_SCRAP: 1, MINMAX_SCRAP: 2, MIN_SCRAP_SMALL: 3, MAX_SCRAP_SMALL: 3},
+}
+
+
+def scrap_boost_range(scale: int) -> Tuple[float, float]:
+    """Plage finale (min, max) du scrap par kill une fois tous les boosts reçus."""
+    lo, hi = SCRAP_BASE_RANGE[scale]
+    for name, count in SCRAP_BOOST_COPIES[scale].items():
+        bonus_min, bonus_max = SCRAP_BOOST_VALUES[name]
+        lo += bonus_min * count
+        hi += bonus_max * count
+    return round(lo, 4), round(hi, 4)
+
+
 # Nombre maximum d'exemplaires générés (pour chacun) ; les tirages suivants deviennent des "Small Scrap".
-FILLER_CAPS = {"Free Clone": 100, "Progressive Weapon Boost": 100, "Progressive Energy Boost": 100}
+FILLER_CAPS = {"Free Clone": 50, "Progressive Weapon Boost": 100, "Progressive Energy Boost": 100}
 
-SCRAP_PROGRESSION_ITEMS = ("Combo Strength", "More Scrap")
-SCRAP_ONLY_FILLERS = ("Scrap", "Combo Time", "Plain Scrap Gain")   # inutiles sans système de scrap
+# Items à exemplaires forcés (hors fillers) : seulement avec le système de scrap actif.
+SCRAP_PROGRESSION_ITEMS = ("Combo Strength", "More Scrap", "Plain Scrap Gain")
+SCRAP_ONLY_FILLERS = ("Scrap", "Combo Time")   # inutiles sans système de scrap
 
-# Exemplaires de chaque item de SCRAP_PROGRESSION_ITEMS selon le scrap requis (HowMuchScrap) : 100k -> 1, 1000k -> 3, 10000k -> 6
+# Exemplaires de chaque item de SCRAP_PROGRESSION_ITEMS selon le scrap requis (HowMuchScrap)
+#   Combo Strength / More Scrap : 100k -> 1, 1000k -> 3, 10000k -> 6
+#   Plain Scrap Gain            : 100k -> 1, 1000k -> 3, 10000k -> 10
 SCRAP_PROGRESSION_COPIES = {100_000: 1, 1_000_000: 3, 10_000_000: 6}
+SCRAP_ITEM_COPIES: Dict[str, Dict[int, int]] = {
+    "Plain Scrap Gain": {100_000: 1, 1_000_000: 3, 10_000_000: 10},
+}
 
 
-def scrap_progression_copies(required_scrap: int) -> int:
-    """Nombre d'exemplaires de "Combo Strength" et de "More Scrap" pour ce scrap requis (chacun)."""
-    return SCRAP_PROGRESSION_COPIES.get(required_scrap, 1)
+def scrap_item_copies(name: str, required_scrap: int) -> int:
+    """Nombre d'exemplaires forcés de `name` (un item de SCRAP_PROGRESSION_ITEMS) pour ce scrap requis.
+    `required_scrap` = la valeur AVANT l'échelle (100k / 1000k / 10000k) : le Scrap Scale ne change pas ces nombres."""
+    return SCRAP_ITEM_COPIES.get(name, SCRAP_PROGRESSION_COPIES).get(required_scrap, 1)
+
+
+# Tous les items à exemplaires forcés du système de scrap (progression + boosts Min/Max)
+SCRAP_FORCED_ITEMS = SCRAP_PROGRESSION_ITEMS + SCRAP_BOOST_ITEMS
+
+
+def scrap_forced_copies(required_scrap: int, scale: int) -> Dict[str, int]:
+    """{item: exemplaires} de tous les items forcés (hors 0) : `required_scrap` AVANT échelle, `scale` = index de l'option."""
+    out = {n: scrap_item_copies(n, required_scrap) for n in SCRAP_PROGRESSION_ITEMS}
+    out.update(SCRAP_BOOST_COPIES[scale])
+    return {n: c for n, c in out.items() if c > 0}
 
 FILLER_UPGRADE_CHANCE = 0.33
 SCRAP_UPGRADE_CHANCE = 0.20

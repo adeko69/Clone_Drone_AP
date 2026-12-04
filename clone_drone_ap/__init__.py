@@ -7,21 +7,22 @@ from .items import (
     item_table, CloneDroneItem, SPLIT_PARENTS, SPLIT_PARTS, UPGRADE_ITEMS, ITEM_COPIES, step_item_name,
     UPGRADE_GLOBAL_UNGROUPED, UPGRADE_PER_STEP_GROUPED, UPGRADE_PER_STEP_UNGROUPED,
     shop_discount_step_name, MAX_SKILLPOINT_PRICE, KEY_ITEM, key_count, roll_filler_name,
-    SCRAP_PROGRESSION_ITEMS, SCRAP_ONLY_FILLERS, scrap_progression_copies,
+    SCRAP_PROGRESSION_ITEMS, SCRAP_ONLY_FILLERS, scrap_item_copies, SCRAP_FORCED_ITEMS, scrap_forced_copies,
     SMALL_SCRAP, SMALL_SCRAP_LOCATION_THRESHOLD, SMALL_SCRAP_WEIGHT, FILLER_CAPS,
 )
 from .locations import (
     location_table, GOAL_LEVELS, get_active_location_names, get_level_names_by_step, LOCATION_STEP, LOCATION_UPGRADE,
     GOAL_SCRAP_COLLECTOR, REQUIRED_SCRAP, scrap_names, scrap_thresholds, low_scrap_thresholds,
+    SCRAP_SCALE_X10, scrap_goal,
 )
 from .upgrade_data import split_step_suffix, item_blocked_at, win_step_name, upgrade_location_id
 from .regions import create_regions
 from .rules import set_rules
 from .options import (
     CloneDroneGoal, Steps, UpgradeMode, StepIsStepLocked, MultiStepKeys, StepKeyLocation, StepShopDiscountPerStep,
-    ScrapAnywhere, HowMuchScrap, LocationPerScrapPercent, ScrapEarlyChecks,
+    ScrapAnywhere, HowMuchScrap, ScrapScale, LocationPerScrapPercent, ScrapEarlyChecks,
 )
-from .options import CloneDroneOptions, FillerComboTime, FillerPlainScrapGain, ScrapCoop, FillerFreeClone, FillerScrap, FillerNextUpgradeFree, FillerStartWithArmor, FillerInfiniteArmor, FillerEnergyBoost, FillerWeaponBoost, Normal, Inferno, Sprinter, Raptor, TotallyRandom, Armor, LevelUp, EasyMode, Undead, Doggos, Summoners, ConfusionInferno, ConfusionSprinter, ConfusionRaptor, ConfusionTotallyRandom, ConfusionArmor, ConfusionLevelUp, ConfusionEasyMode, ConfusionUndead, ConfusionDoggos, ConfusionSummoners
+from .options import CloneDroneOptions, FillerComboTime, ScrapCoop, FillerFreeClone, FillerScrap, FillerNextUpgradeFree, FillerStartWithArmor, FillerInfiniteArmor, FillerEnergyBoost, FillerWeaponBoost, Normal, Inferno, Sprinter, Raptor, TotallyRandom, Armor, LevelUp, EasyMode, Undead, Doggos, Summoners, ConfusionInferno, ConfusionSprinter, ConfusionRaptor, ConfusionTotallyRandom, ConfusionArmor, ConfusionLevelUp, ConfusionEasyMode, ConfusionUndead, ConfusionDoggos, ConfusionSummoners
 from .steps import plan_step_items, GLOBAL_PRIORITY
 from .logic import stuck_prefills
 from worlds.LauncherComponents import Component, components, Type, launch_subprocess
@@ -75,8 +76,8 @@ class CloneDroneWeb(WebWorld):
             Steps, UpgradeMode, StepIsStepLocked,
             MultiStepKeys, StepKeyLocation, StepShopDiscountPerStep,
         ]),
-        OptionGroup("Scrap Collector", [ScrapAnywhere, HowMuchScrap, LocationPerScrapPercent, ScrapEarlyChecks, ScrapCoop]),
-        OptionGroup("Filler", [FillerFreeClone, FillerNextUpgradeFree, FillerStartWithArmor, FillerInfiniteArmor, FillerEnergyBoost, FillerWeaponBoost, FillerScrap, FillerComboTime, FillerPlainScrapGain]),
+        OptionGroup("Scrap Collector", [ScrapAnywhere, HowMuchScrap, ScrapScale, LocationPerScrapPercent, ScrapEarlyChecks, ScrapCoop]),
+        OptionGroup("Filler", [FillerFreeClone, FillerNextUpgradeFree, FillerStartWithArmor, FillerInfiniteArmor, FillerEnergyBoost, FillerWeaponBoost, FillerScrap, FillerComboTime]),
         OptionGroup("Scenario", [Normal, Inferno, Sprinter, Raptor, TotallyRandom, Armor, LevelUp, EasyMode, Undead, Doggos, Summoners]),
         OptionGroup("Confusion", [ConfusionInferno, ConfusionSprinter, ConfusionRaptor, ConfusionTotallyRandom, ConfusionArmor, ConfusionLevelUp, ConfusionEasyMode, ConfusionUndead, ConfusionDoggos, ConfusionSummoners]),
     ]
@@ -98,6 +99,9 @@ class CloneDroneWorld(World):
 
         o = self.options
 
+        # "Small Scrap" ne part jamais dans un autre monde : il reste dans le monde qui l'a généré
+        o.local_items.value.add(SMALL_SCRAP)
+
         # Mode Scrap Collector : pas de steps (donc ni clés ni objets par step), upgrades Global Ungrouped.
         # À faire AVANT tout le reste : scènes, armes, checks sautés... lisent tous "steps" et "upgrade_mode".
         self.scrap_collector = int(o.goal.value) == GOAL_SCRAP_COLLECTOR
@@ -113,11 +117,18 @@ class CloneDroneWorld(World):
 
         # Système de scrap : toujours en Scrap Collector, optionnel (Scrap Anywhere) en mode Step
         self.scrap_enabled = self.scrap_collector or bool(o.scrap_anywhere.value)
+        # required_scrap = le scrap requis AVANT l'échelle : nombre de checks et d'exemplaires d'items n'en dépendent que de lui.
+        # scrap_goal = le but réel (required_scrap x échelle), seuil max des checks = scrap_goal - un pas.
         self.required_scrap = REQUIRED_SCRAP[int(o.required_scrap.value)]
-        self.scrap_thresholds = (scrap_thresholds(self.required_scrap, int(o.scrap_locations.value), self.random)
+        self.scrap_scale = int(o.scrap_scale.value)                       # 0 = 1.0x, 1 = 2.5x, 2 = 5.0x
+        scale_x10 = SCRAP_SCALE_X10[self.scrap_scale]
+        self.scrap_goal = scrap_goal(self.required_scrap, scale_x10)
+        self.scrap_thresholds = (scrap_thresholds(self.required_scrap, int(o.scrap_locations.value), self.random, scale_x10)
                                  if self.scrap_enabled else [])   # triés ; chaque seuil = une location "Scrap Check - 107,000"
-        # Scrap Collector seulement : X "Early Checks" en plus (multiples de 10, 100 à 9990), placés en priorité
-        low = low_scrap_thresholds(int(o.scrap_early_checks.value), self.random) if self.scrap_collector else []
+        # Scrap Collector seulement : X "Early Checks" en plus (multiples de 10, 100 à 9990), placés en priorité.
+        # Ils ne reprennent jamais un seuil déjà pris par un check normal (2 500 / 7 500 en 2.5x : même nom de location).
+        low = (low_scrap_thresholds(int(o.scrap_early_checks.value), self.random, exclude=set(self.scrap_thresholds))
+               if self.scrap_collector else [])
         self.low_scrap_names = set(scrap_names(low))
         self.scrap_thresholds = sorted(self.scrap_thresholds + low)
         self.scrap_count = len(self.scrap_thresholds)
@@ -306,7 +317,6 @@ class CloneDroneWorld(World):
         "Progressive Weapon Boost": "filler_weapon_boost",
         "Scrap":                    "filler_scrap",
         "Combo Time":               "filler_combo_time",
-        "Plain Scrap Gain":         "filler_plain_scrap_gain",
     }
 
     def _filler_weights(self) -> Dict[str, int]:
@@ -343,6 +353,12 @@ class CloneDroneWorld(World):
             result.append(roll_filler_name(n, self.random))
         return result
 
+    def _scrap_item_counts(self) -> Dict[str, int]:
+        """{item: exemplaires} des items forcés du système de scrap ({} si le système est inactif)."""
+        if not self.scrap_enabled:
+            return {}
+        return scrap_forced_copies(self.required_scrap, self.scrap_scale)
+
     def _create_global_items(self, total_locations: int, ungroup: bool, consumed: list) -> None:
         weapon_mode = int(self.options.randomize_starting_weapon.value)
         excluded = set(SPLIT_PARENTS if ungroup else SPLIT_PARTS)
@@ -353,7 +369,7 @@ class CloneDroneWorld(World):
         if not need_sword:
             excluded.add("SwordUnlock")
         if not self.scrap_enabled:
-            excluded.update(SCRAP_PROGRESSION_ITEMS)   # Combo Strength / More Scrap : seulement avec le système de scrap
+            excluded.update(SCRAP_FORCED_ITEMS)   # Combo Strength / More Scrap / Plain Scrap Gain / boosts Min-Max : seulement avec le système de scrap
         excluded.add("Clone (All Steps)") 
         excluded.add(KEY_ITEM)   # posées par _plan_keys (les éventuelles absentes sont rajoutées plus bas)
         # Seuls les ShopDiscount_1..count entrent dans le pool (les autres n'existent pas pour cette seed)
@@ -365,11 +381,12 @@ class CloneDroneWorld(World):
             for n in item_table
             if n not in excluded and split_step_suffix(n)[1] is None
         }
-        # Combo Strength / More Scrap : 1 exemplaire (100k), 3 (1000k) ou 6 (10000k)
-        scrap_copies = scrap_progression_copies(self.required_scrap)
-        for n in SCRAP_PROGRESSION_ITEMS:
+        # Combo Strength / More Scrap : 1 (100k), 3 (1000k) ou 6 (10000k) ; Plain Scrap Gain : 1, 3 ou 10 (selon le scrap AVANT échelle).
+        # Boosts Min/Max : selon l'échelle (voir SCRAP_BOOST_COPIES) ; 0 exemplaire = absent de cette seed (ex. les "Small" en 1.0x).
+        forced = self._scrap_item_counts()
+        for n in SCRAP_FORCED_ITEMS:
             if n in counts:
-                counts[n] = scrap_copies
+                counts[n] = forced.get(n, 0)
 
         for name in consumed:
             if counts.get(name, 0) > 0:
@@ -433,7 +450,7 @@ class CloneDroneWorld(World):
         if step_count > 1:
             priority.insert(0, "Clone (All Steps)")
         if self.scrap_enabled:
-            priority.extend(n for n in SCRAP_PROGRESSION_ITEMS for _ in range(scrap_progression_copies(self.required_scrap)))   # items globaux, pas par step
+            priority.extend(n for n, c in self._scrap_item_counts().items() for _ in range(c))   # items globaux, pas par step
         for name in consumed:
             if name in priority:
                 priority.remove(name)
@@ -596,7 +613,9 @@ class CloneDroneWorld(World):
             "scrap_collector": int(self.scrap_collector),
             "scrap_enabled": int(self.scrap_enabled),
             "scrap_coop": int(self.options.scrap_coop.value) if self.scrap_enabled else 0,   # 0 = off, 1..5 = 20..100 %
-            "required_scrap": self.required_scrap,
+            "required_scrap": self.required_scrap,   # AVANT l'échelle (le client en déduit le palier envoyé au jeu)
+            "scrap_scale": self.scrap_scale,         # 0 = 1.0x, 1 = 2.5x, 2 = 5.0x
+            "scrap_goal": self.scrap_goal,           # but réel (required_scrap x échelle) : victoire du Scrap Collector
             "scrap_thresholds": self.scrap_thresholds,
             "multi_step_keys": self.keys_mode,
             "step_key_location": self.key_location_mode,

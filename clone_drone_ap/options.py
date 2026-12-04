@@ -108,7 +108,7 @@ class FillerEnergyBoost(Range):
 
 class FillerWeaponBoost(Range):
     """Weight of the "Progressive Weapon Boost" filler. 0 = never generated, 1 = minimal weight, 10 = maximal weight.
-    At most 100 are generated; further draws become a "Small Scrap". The sword size is capped at x3."""
+    At most 50 are generated; further draws become a "Small Scrap". The sword size is capped at x3."""
     display_name = "Progressive Weapon Boost"
     range_start = 0
     range_end = 10
@@ -133,17 +133,6 @@ class FillerComboTime(Range):
     0 = never generated, 1 = minimal weight, 10 = maximal weight.
     """
     display_name = "Combo Time"
-    range_start = 0
-    range_end = 10
-    default = 5
-
-class FillerPlainScrapGain(Range):
-    """
-    Weight of the "Plain Scrap Gain" filler: +1 scrap per kill (before the multipliers), per copy.
-    Only generated if the scrap system is active (Scrap Collector or Scrap Anywhere).
-    0 = never generated, 1 = minimal weight, 10 = maximal weight.
-    """
-    display_name = "Plain Scrap Gain"
     range_start = 0
     range_end = 10
     default = 5
@@ -439,6 +428,9 @@ class HowMuchScrap(Choice):
     Scrap required to win the game with the Scrap Collector goal.
     Also the upper bound of the Scrap Location checks, if the scrap system is active.
     With 1000k, 3 copies of "Combo Strength" and of "More Scrap" are generated; with 10000k, 6 copies of each (1 with 100k).
+    "Plain Scrap Gain" (+1 scrap per kill, before the multipliers) is always generated when the scrap system is active:
+    1 copy with 100k, 3 with 1000k, 10 with 10000k.
+    The amount is the one BEFORE the Scrap Scale: the number of checks and of item copies never depends on the scale.
     """
     display_name = "Required Scrap"
     option_100k = 0
@@ -446,11 +438,32 @@ class HowMuchScrap(Choice):
     option_10000k = 2
     default = 0
 
+class ScrapScale(Choice):
+    """
+    Scrap Scale (Higher Scale Means More Difficulty).
+    Multiplies the Required Scrap, and the distance between two Scrap Location checks. Only the amounts change:
+    the NUMBER of Scrap Location checks (and of Combo Strength / More Scrap / Plain Scrap Gain copies) stays the one of the unscaled Required Scrap.
+    - 1.0x: the Required Scrap as is. A check every 1k scrap.
+    - 2.5x: Required Scrap x2.5 (100k = 250k, 1000k = 2500k, 10000k = 25000k). The checks are multiples of 2.5k scrap.
+    - 5.0x: Required Scrap x5 (100k = 500k, 1000k = 5000k, 10000k = 50000k). The checks are multiples of 5k scrap.
+    The game also gives less scrap per kill: 30%-100% of the base value in 2.5x and 10%-50% in 5.0x (50%-150% in 1.0x).
+    The "Min Scrap Boost", "Max Scrap Boost" and "Progressive Min+Max Scrap Boost" items (and their "Small" versions) win it back:
+    once all of them are found, the range becomes 100%-200% (1.0x), 80%-150% (2.5x) or 55%-95% (5.0x).
+    Only used if the scrap system is active (Scrap Collector goal, or Scrap Anywhere).
+    """
+    display_name = "Scrap Scale (Higher Scale Means More Difficulty)"
+    option_x1_0 = 0
+    option_x2_5 = 1
+    option_x5_0 = 2
+    default = 0
+
 class LocationPerScrapPercent(Range):
     """
     Percentage of the possible Scrap Location checks that are created (rounded up, minimum 1 check).
     The possible checks are one every 1k, up to the Required Scrap amount (the goal itself is not a check).
     Which multiples of 1k are kept is random, never twice the same.
+    With 1000k and 10000k, above 50% each extra percent adds only ONE check
+    (1000k: 100% = 500 + 50 = 550 checks; 10000k: 100% = 5000 + 50 = 5050 checks).
     Only used if the scrap system is active (Scrap Collector goal, or Scrap Anywhere).
     """
     display_name = "Scrap Location Percent"
@@ -464,10 +477,11 @@ class ScrapEarlyChecks(Range):
     Scrap Collector goal only: number of "Early Checks" (low scrap checks that the fill fills with progression items first).
     Each one sits at a random multiple of 10 scrap between 100 and 9990 included (never a multiple of 1000,
     those belong to the normal Scrap Location checks), never twice the same.
+    Not affected by the Scrap Scale (with 2.5x, a threshold already used by a normal check, like 2500 or 7500, is not drawn again).
     """
     display_name = "Early Checks"
     range_start = 1
-    range_end = 100
+    range_end = 50
     default = 20
 
 @dataclass
@@ -495,7 +509,6 @@ class CloneDroneOptions(PerGameCommonOptions):
     filler_weapon_boost: FillerWeaponBoost
     filler_scrap: FillerScrap
     filler_combo_time: FillerComboTime
-    filler_plain_scrap_gain: FillerPlainScrapGain
     normal: Normal
     inferno: Inferno
     jetpack: Sprinter
@@ -519,6 +532,7 @@ class CloneDroneOptions(PerGameCommonOptions):
     confusion_summoners: ConfusionSummoners
     scrap_anywhere: ScrapAnywhere
     required_scrap: HowMuchScrap
+    scrap_scale: ScrapScale
     scrap_locations: LocationPerScrapPercent
     scrap_early_checks: ScrapEarlyChecks
     scrap_coop: ScrapCoop

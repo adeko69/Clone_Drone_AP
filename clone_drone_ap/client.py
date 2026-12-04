@@ -5,6 +5,7 @@ import Utils
 from CommonClient import CommonContext, server_loop, gui_enabled, ClientCommandProcessor, logger, get_base_parser
 from NetUtils import ClientStatus
 from .upgrade_data import upgrade_location_id, win_step_location_id, upgrade_checks_for_step, upgrade_location_id_by_level_id
+from .locations import scrap_location_id, SCRAP_SCALE_X10   # ID des checks de scrap + échelles : une seule source de vérité
 from .scenarios import (
     generate_scene,
     SCENARIO_NORMAL, SCENARIO_INFERNO, SCENARIO_SPRINTER,
@@ -18,11 +19,12 @@ BASE_LOCATION_ID = 72000
 STRIDE = 40
 GOAL_LEVELS = {1: 15, 2: 23, 3: 33, 4: 4}
 GOAL_NAMES = {1: "titanium", 2: "uranium", 3: "insanium", 4: "scrap_collector"}   # 4 : relu par le C# (avant : "silver")
-BASE_SCRAP_LOCATION_ID = 74000   # doit rester synchronisé avec locations.py
-SCRAP_STEP = 1000                # ID du check de scrap = BASE_SCRAP_LOCATION_ID + seuil / SCRAP_STEP
 # Système de scrap envoyé au jeu dans les DIZAINES du nombre après ":" du goal (le reste = keys_mode, 0..2) :
 # 0 = inactif, 10 = 100k, 20 = 1000k, 30 = 10000k. Ex. "scrap_collector:10", "uranium:21".
+# Scrap Scale : +30 en 2.5x, +60 en 5.0x (le palier reste celui d'AVANT l'échelle). Ex. 10 + 30 = 40 -> 250k ; 20 + 60 = 80 -> 5000k.
+# Le C# décode : dizaines t = (nombre // 10) ; palier = (t - 1) % 3 + 1 ; échelle = (t - 1) // 3 (0 = 1.0x, 1 = 2.5x, 2 = 5.0x).
 SCRAP_TIER = {100_000: 1, 1_000_000: 2, 10_000_000: 3}
+SCRAP_SCALE_TIER_OFFSET = 3     # +3 dizaines (= +30) par cran d'échelle
 KEY_ITEM = "Progressive Key"   # doit rester synchronisé avec items.py et le C# (ap_grant_item)
 COOP_STEP_PERCENT = 20          # option scrap_coop : 1 = 20 %, 2 = 40 % ... 5 = 100 %
 ITEM_BATCH_SIZE = 100           # items envoyés au jeu par connexion TCP (beaucoup d'items avec beaucoup de checks)
@@ -166,7 +168,9 @@ class CloneDroneContext(CommonContext):
         self.scrap_enabled = False  # système de scrap actif (Scrap Collector, ou Scrap Anywhere)
         self.scrap_coop = 0         # co-op : 0 = off, 1..5 = 20..100 % des scrap gagnés DUPLIQUÉS vers les autres joueurs co-op
         self.coop_contribs = {}     # {slot (str): scrap partagés par ce joueur}, lu dans le DataStorage (commun à la room)
-        self.required_scrap = 0
+        self.required_scrap = 0     # scrap requis AVANT l'échelle (sert au palier envoyé au jeu)
+        self.scrap_scale = 0        # 0 = 1.0x, 1 = 2.5x, 2 = 5.0x
+        self.scrap_goal = 0         # but réel = required_scrap x échelle : victoire du Scrap Collector
         self.scrap_thresholds = []   # seuils actifs de cette seed, un check "Scrap Check - <seuil>" chacun
         self.scrap_earned = 0       # plus haut total de scrap GAGNÉS reçu du jeu (ou lu dans le DataStorage), items Scrap exclus
         self.used = {KEY_NEXTFREE: 0, "StartWithArmorUsed": 0, KEY_INFINITE_ARMOR: 0, KEY_START_CLONE: 0}
@@ -206,6 +210,8 @@ class CloneDroneContext(CommonContext):
             self.coop_contribs = {}
             self.scrap_earned = 0   # propre à CE slot : sinon, en changeant de slot dans le même client, le total de l'ancien slot est repris
             self.required_scrap = int(slot_data.get("required_scrap", 0))
+            self.scrap_scale = max(0, min(max(SCRAP_SCALE_X10), int(slot_data.get("scrap_scale", 0))))   # anciennes seeds : 1.0x
+            self.scrap_goal = int(slot_data.get("scrap_goal", self.required_scrap * SCRAP_SCALE_X10[self.scrap_scale] // 10))
             self.scrap_thresholds = [int(t) for t in slot_data.get("scrap_thresholds", [])]
 
             slot_name = self.auth or "UnknownSlot"
@@ -244,7 +250,10 @@ class CloneDroneContext(CommonContext):
                     self.scene.mark_done()
 
             tier = SCRAP_TIER.get(self.required_scrap, 0) if self.scrap_enabled else 0
-            # ex. "uranium:1" (clés), "scrap_collector:10" (100k), "uranium:21" (1000k + clés) : le C# décode % 10 et / 10
+            if tier:
+                tier += SCRAP_SCALE_TIER_OFFSET * self.scrap_scale   # 2.5x : +3 dizaines (+30), 5.0x : +6 dizaines (+60)
+            # ex. "uranium:1" (clés), "scrap_collector:10" (100k), "uranium:21" (1000k + clés), "scrap_collector:40" (100k en 2.5x = 250k)
+            # le C# décode % 10 (clés) et / 10 (palier + échelle)
             goal_str = f"{GOAL_NAMES.get(goal_value, 'uranium')}:{self.keys_mode + 10 * tier}"
             self.skillpoint_price = int(slot_data.get("skillpoint_price", 3))   # anciennes seeds : 3
             self.overpriced_shop = int(slot_data.get("overpriced_shop", 0))     # anciennes seeds : désactivé
@@ -376,16 +385,6 @@ class CloneDroneContext(CommonContext):
         return ui
 
 
-BASE_SCRAP_LOW_LOCATION_ID = 84000   # doit rester synchronisé avec locations.py
-
-
-def scrap_location_id(t: int) -> int:
-    """ID du check d'un seuil : multiples de 1000 = palier normal, multiples de 10 = check "bas" (Scrap Collector)."""
-    if t % SCRAP_STEP:
-        return BASE_SCRAP_LOW_LOCATION_ID + t // 10
-    return BASE_SCRAP_LOCATION_ID + t // SCRAP_STEP
-
-
 async def coop_sync(ctx):
     """Co-op : publie la part de mes scrap gagnés que je partage, prévient le jeu de ce que les autres m'ont donné, puis revérifie."""
     if ctx.scrap_coop_percent() and ctx.server and ctx.slot:
@@ -409,7 +408,7 @@ async def check_scrap(ctx):
     to_check = [i for i in ids if i in ctx.server_locations]
     if to_check and ctx.server and ctx.slot:
         await ctx.check_locations(to_check)
-    if ctx.scrap_collector and total >= ctx.required_scrap and not ctx.finished_game:
+    if ctx.scrap_collector and total >= ctx.scrap_goal and not ctx.finished_game:
         ctx.finished_game = True
         await ctx.send_msgs([{"cmd": "StatusUpdate", "status": ClientStatus.CLIENT_GOAL}])
         logger.info("Objectif atteint ! Scrap requis atteints.")
