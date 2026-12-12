@@ -137,6 +137,31 @@ class FillerComboTime(Range):
     range_end = 10
     default = 5
 
+# --- Traps : contrairement aux fillers, ce ne sont pas des poids mais des POURCENTAGES (0 à 10 %) ---
+# Chaque filler tiré a X % de chance d'être remplacé par le trap. Un "Small Scrap" est remplacé 2X % du temps (0 reste 0).
+
+class FillerArmorTrap(Range):
+    """
+    Chance (in %) for a filler to be replaced by an "Armor Trap".
+    Unlike the other fillers this is NOT a weight but a percentage: 0 = never generated, 10 = 10% of the fillers.
+    "Small Scrap" fillers are replaced twice as often (2X%; still 0% if the value is 0).
+    """
+    display_name = "Armor Trap"
+    range_start = 0
+    range_end = 10
+    default = 2
+
+class FillerSlowdownTrap(Range):
+    """
+    Chance (in %) for a filler to be replaced by a "Slowdown Trap".
+    Unlike the other fillers this is NOT a weight but a percentage: 0 = never generated, 10 = 10% of the fillers.
+    "Small Scrap" fillers are replaced twice as often (2X%; still 0% if the value is 0).
+    """
+    display_name = "Slowdown Trap"
+    range_start = 0
+    range_end = 10
+    default = 2
+
 class ScrapCoop(Range):
     """
     Co-op: share a part of the scrap you earn with the other co-op players of the room.
@@ -509,6 +534,8 @@ class CloneDroneOptions(PerGameCommonOptions):
     filler_weapon_boost: FillerWeaponBoost
     filler_scrap: FillerScrap
     filler_combo_time: FillerComboTime
+    filler_armor_trap: FillerArmorTrap
+    filler_slowdown_trap: FillerSlowdownTrap
     normal: Normal
     inferno: Inferno
     jetpack: Sprinter

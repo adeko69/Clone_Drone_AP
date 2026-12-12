@@ -148,6 +148,34 @@ item_table[MINMAX_SCRAP] = ItemData(BASE_ITEM_ID + 83, ItemClassification.progre
 item_table[MIN_SCRAP_SMALL] = ItemData(BASE_ITEM_ID + 84, ItemClassification.useful)
 item_table[MAX_SCRAP_SMALL] = ItemData(BASE_ITEM_ID + 85, ItemClassification.useful)
 
+# --- Traps : remplacent un filler avec X % de chance (options "Armor Trap" / "Slowdown Trap", 0 à 10 %) ---
+# Un "Small Scrap" est remplacé 2X % du temps (sauf si X = 0). Les noms doivent correspondre EXACTEMENT côté C# (ap_grant_item).
+ARMOR_TRAP = "Armor Trap"
+SLOWDOWN_TRAP = "Slowdown Trap"
+item_table[ARMOR_TRAP] = ItemData(BASE_ITEM_ID + 86, ItemClassification.trap)
+item_table[SLOWDOWN_TRAP] = ItemData(BASE_ITEM_ID + 87, ItemClassification.trap)
+TRAP_ITEMS = (ARMOR_TRAP, SLOWDOWN_TRAP)
+SMALL_SCRAP_TRAP_MULTIPLIER = 2
+
+
+def roll_trap_name(base_name: str, armor_pct: int, slowdown_pct: int, rng) -> str:
+    """Remplace le filler `base_name` par un trap : Armor Trap avec `armor_pct` % de chance, sinon Slowdown Trap avec
+    `slowdown_pct` % (tirage unique, les deux chances s'additionnent). Pour un "Small Scrap", les chances sont doublées
+    (2X %) ; un pourcentage à 0 reste à 0. Retourne `base_name` si aucun trap n'est tiré.
+    `rng` = world.random (ou tout objet random.Random)."""
+    if armor_pct <= 0 and slowdown_pct <= 0:
+        return base_name
+    factor = SMALL_SCRAP_TRAP_MULTIPLIER if base_name == SMALL_SCRAP else 1
+    armor = armor_pct * factor
+    slowdown = slowdown_pct * factor
+    roll = rng.random() * 100
+    if roll < armor:
+        return ARMOR_TRAP
+    if roll < armor + slowdown:
+        return SLOWDOWN_TRAP
+    return base_name
+
+
 SCRAP_BOOST_ITEMS = (MIN_SCRAP, MAX_SCRAP, MINMAX_SCRAP, MIN_SCRAP_SMALL, MAX_SCRAP_SMALL)
 
 # item -> (bonus Min, bonus Max)

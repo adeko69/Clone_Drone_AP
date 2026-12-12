@@ -152,32 +152,22 @@ namespace CloneDroneAP
 
     class ScrapCollector
     {
-        // --- Config (remplie par HandleSession) ---
-        public static bool Active = false;        // système de scrap actif (goal Scrap Collector ou Scrap Anywhere)
-        public static long RequiredScrap = 0;     // but réel (déjà multiplié par le Scrap Scale)
-
-        // --- Scrap Scale (difficulté) : 0 = 1.0x, 1 = 2.5x, 2 = 5.0x ---
-        // Doit rester synchronisé avec items.py (SCRAP_BASE_RANGE / SCRAP_BOOST_VALUES) et locations.py (SCRAP_SCALE_X10).
+        public static bool Active = false;  
+        public static long RequiredScrap = 0;  
         public static int ScrapScale = 0;
-        static readonly int[] ScaleX10 = { 10, 25, 50 };          // multiplicateur du but, x10 (pas de flottant)
-        static readonly int[] BaseMinPercent = { 50, 30, 10 };    // plage de scrap par kill (% de la valeur de base), avant boosts
+        static readonly int[] ScaleX10 = { 10, 25, 50 };    
+        static readonly int[] BaseMinPercent = { 50, 30, 10 };  
         static readonly int[] BaseMaxPercent = { 150, 100, 50 };
 
-        // --- État ---
-        // Earned = scrap GAGNÉS en tuant (validés ; persistés côté client et rendus par "USED:Scrap:" après un redémarrage).
-        // Bonus  = scrap des items "Scrap" (500) / "Big Scrap" (5000) reçus. Remis à 0 à chaque SESSION : le client renvoie
-        //          alors tous les items, qui sont recomptés (sinon ils seraient comptés deux fois).
-        // Total  = ce que voit le joueur. Le client reçoit seulement Earned et ajoute lui-même les items.
         public static long Earned = 0;
         public static long Bonus = 0;
         public static long Total { get { return Math.Max(0L, Earned + Bonus + CoopAdjust); } }
-        public const long ScrapItemValue = 500;       // doit rester synchronisé avec items.py / client.py
+        public const long ScrapItemValue = 500;  
         public const long BigScrapItemValue = 5000;
-        public const long SmallScrapItemValue = 10;   // "Small Scrap" : +10 si le système de scrap est actif, sinon rien
-        public static long Pending = 0;           // gagnés depuis la dernière validation (niveau gagné / mort)
+        public const long SmallScrapItemValue = 10;  
+        public static long Pending = 0; 
         static float multiplier = 1f;
-        static float comboRemaining = 0f;                 // temps restant du combo (s) ; il ne baisse qu'en combat
-        // Items Scrap Collector reçus (recomptés à chaque SESSION : tous les items sont renvoyés)
+        static float comboRemaining = 0f;     
         public static int ComboStrengthCount = 0;         // +0.1x de multiplicateur de combo par kill, par exemplaire
         public static int MoreScrapCount = 0;             // +1x sur tous les kills (appliqué en même temps que mult et multiplier)
         public static int ComboTimeCount = 0;             // +0.5 s par combo (kill) et +1 s sur les 10 s de reprise, par exemplaire
@@ -461,7 +451,6 @@ namespace CloneDroneAP
         private static int _finishedSteps = 0;
         private static int _currentStepIndex = -1;
         private static Scenario _currentScenario = Scenario.End;
-
         public const int WeaponModeEveryDeath = 3;
         public static int WeaponMode = 0;
         public static bool IncludeBow = true;
@@ -469,12 +458,38 @@ namespace CloneDroneAP
         private static int _everyDeathOwner = int.MinValue;
         private static Weapons _everyDeathWeapon = Weapons.WeaponSword;
 
+        private static bool TryGetSavedStartingWeapon(FirstPersonMover player, out Weapons weapon)
+        {
+            weapon = Weapons.WeaponSword;
+            UpgradeCollection upgrades = Refl.GetUpgrades(player);
+            if (upgrades == null) return false;
+
+            Weapons[] candidates = { Weapons.WeaponBow, Weapons.WeaponHammer, Weapons.WeaponSpear };
+            foreach (Weapons w in candidates)
+            {
+                UpgradeType type = WeaponToUpgrade((int)w);
+                if (upgrades.HasUpgrade(type) && !IsUpgradeUnlocked(type))
+                {
+                    weapon = w;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public static void RollEveryDeathWeapon(FirstPersonMover player)
         {
             if (!EveryDeathWeapons || player == null || Scene.Count == 0 || SceneComplete) return;
             int id = player.GetInstanceID();
-            if (id == _everyDeathOwner) return;          // déjà tiré pour cette vie
+            if (id == _everyDeathOwner) return; 
             _everyDeathOwner = id;
+
+            Weapons savedWeapon;
+            if (TryGetSavedStartingWeapon(player, out savedWeapon))
+            {
+                _everyDeathWeapon = savedWeapon;
+                return;
+            }
 
             List<Weapons> pool = new List<Weapons> { Weapons.WeaponSword, Weapons.WeaponHammer, Weapons.WeaponSpear };
             if (IncludeBow) pool.Add(Weapons.WeaponBow);
@@ -548,13 +563,10 @@ namespace CloneDroneAP
                 case "titanium": return 15;
                 case "uranium": return 23;
                 case "insanium": return 33;
-                default: return -1;   // "scrap_collector" : pas de niveau-goal, la partie ne s'arrête jamais d'elle-même
+                default: return -1;
             }
         }
 
-        // Scrap Collector : la Scene reçue est juste la liste des scénarios activés ("0:1:2:3" = les 4 premiers).
-        // Le jeu en tire un à chaque niveau. Il n'y a qu'un seul step qui ne se termine jamais :
-        // Scene garde donc UNE entrée (le scénario courant), ce qui laisse tout le code "step" fonctionner tel quel.
         public static List<Scenario> ScrapPool = new List<Scenario>();
 
         private static void LoadScrapPool(string s)
@@ -578,9 +590,7 @@ namespace CloneDroneAP
             RefreshUpgradeShop();
         }
 
-        // Fin de niveau : nouveau scénario tiré dans la liste. Il est enregistré comme un scénario normal
-        // (CurrentScenario) : les patches existants le lisent tels quels. On évite de retomber sur le scénario
-        // en cours quand il y a le choix ; retire le "!= current" pour autoriser les répétitions.
+
         public static void RerollScenarioIfNeeded()
         {
             if (CurrentGoal != "scrap_collector" || ScrapPool.Count == 0 || Scene.Count == 0) return;
@@ -782,7 +792,7 @@ namespace CloneDroneAP
                 if (string.IsNullOrEmpty(text)) return;
                 _notifs.Add(new Notif { Text = text, Expire = Time.unscaledTime + 10f });
                 if (_notifs.Count > 15) _notifs.RemoveAt(0);
-                _nextUpdate = 0f; // force un rafraîchissement immédiat
+                _nextUpdate = 0f;
             }
 
             public static ApHud Instance;
@@ -901,7 +911,7 @@ namespace CloneDroneAP
                 }
 
                 GameFlowManager flow = Singleton<GameFlowManager>.Instance;
-                bool inCombat = flow != null && flow.IsInCombat();
+                bool inCombat = flow != null && flow.IsInCombat() && !flow.HasWonRound();
 
                 if (Plugin.StartWithArmor_left > 0 && lm != null && lm.GetNumberOfLevelsWon() < 1)
                     _sb.Append("Starting armor: ").Append(Plugin.StartWithArmor_left).Append('\n');
@@ -1337,6 +1347,13 @@ namespace CloneDroneAP
         public static int InfiniteArmorUsed = 0;
         public static int InfiniteArmor_left = 0;
 
+        // --- Traps ---
+        public static int ArmorTrapReceived = 0, ArmorTrapFired = 0, ArmorTrapPending = 0;
+        public static int SlowdownTrapReceived = 0, SlowdownTrapFired = 0;
+        private static bool _armorTrapRunning = false;
+        private const float ArmorTrapInterval = 0.5f;      // 500 ms entre chaque mise / retrait
+        private const float ArmorTrapRepeatChance = 0.8f;  // 80 % de recommencer un cycle
+
         public static int TotalCloneFillerReceived = 0;
         public static int StartCloneUsed = 0;
         public static int StartClone_left = 0;
@@ -1375,6 +1392,67 @@ namespace CloneDroneAP
             if (um != null && um.UpgradeStation != null && um.UpgradeStation.IsRepairInProgress()) return false;
 
             return CloneManager.Instance.HasSpawnPointForClone();
+        }
+
+        private static bool ArmorTrapCanRun(Character p)
+        {
+            GameFlowManager flow = Singleton<GameFlowManager>.Instance;
+            return p != null && p.IsAlive() && flow != null && flow.IsInCombat() && !flow.HasWonRound();
+        }
+
+        // Cycle : met l'armure, 0.5 s, la retire, 0.5 s ; puis 80 % de chance de refaire un cycle.
+        // S'arrête si le joueur meurt ou si le combat finit ; l'armure d'origine est toujours rendue.
+        private static IEnumerator ArmorTrapRoutine()
+        {
+            _armorTrapRunning = true;
+            CharacterTracker tracker = Singleton<CharacterTracker>.Instance;
+            FirstPersonMover p = tracker != null ? tracker.GetPlayerRobot() : null;
+            if (p == null || ArmorManager.Instance == null)
+            {
+                _armorTrapRunning = false;
+                yield break;
+            }
+
+            List<MechBodyPartType> original = p.GetBodyPartTypesCoveredByArmor().ToList();
+            try
+            {
+                do
+                {
+                    if (!ArmorTrapCanRun(p)) break;
+                    ArmorManager.Instance.ApplyArmorTo(p, forceGiveArmor: true);
+                    yield return new WaitForSeconds(ArmorTrapInterval);
+
+                    if (!ArmorTrapCanRun(p)) break;
+                    if (infinite_armor_seconds <= 0f) ArmorManager.Instance.RemoveArmorFrom(p);   // pas de retrait pendant l'Infinite Armor
+                    yield return new WaitForSeconds(ArmorTrapInterval);
+                }
+                while (UnityEngine.Random.value < ArmorTrapRepeatChance);
+            }
+            finally
+            {
+                if (p != null && p.IsAlive() && infinite_armor_seconds <= 0f && ArmorManager.Instance != null && Instance != null)
+                {
+                    ArmorManager.Instance.RemoveArmorFrom(p);
+                    foreach (MechBodyPartType part in original)
+                        Instance.ApplyArmorToSpecificPart(p, part);
+                }
+                _armorTrapRunning = false;
+            }
+        }
+
+        public static void TriggerSlowdownTrap()
+        {
+            try
+            {
+                GameFlowManager flow = Singleton<GameFlowManager>.Instance;
+                if (flow != null) flow.PlayVictorySound();
+                TimeManager tm = Singleton<TimeManager>.Instance;
+                if (tm != null) tm.SetTimeScaleForSeconds(0.1f, 1f);
+            }
+            catch (System.Exception ex)
+            {
+                Log.LogWarning("[AP] Slowdown Trap failed: " + ex.Message);
+            }
         }
 
         public static void ConsumeStartClone()
@@ -1464,6 +1542,24 @@ namespace CloneDroneAP
             {
                 ConsumeStartClone();
             }
+
+            // Armor Trap : en attente tant que le joueur n'est pas en combat
+            if (ArmorTrapPending > 0 && !_armorTrapRunning && inCombat && player != null && player.IsAlive())
+            {
+                ArmorTrapPending--;
+                StartCoroutine(ArmorTrapRoutine());
+            }
+
+            // Slowdown Trap : en attente tant que le joueur n'est pas en combat
+            if (SlowdownTrapPending > 0 && inCombat && player != null && player.IsAlive())
+            {
+                SlowdownTrapPending--;
+                TriggerSlowdownTrap();
+            }
+
+            // Debug : F1 = Armor Trap, F2 = Slowdown Trap (tous deux attendent le combat)
+            if (Input.GetKeyDown(KeyCode.F1)) ArmorTrapPending++;
+            if (Input.GetKeyDown(KeyCode.F2)) SlowdownTrapPending++;
 
             if (InfiniteArmor_left != 0 && player != null && player.IsAlive() && inCombat)
             {
@@ -1584,6 +1680,8 @@ namespace CloneDroneAP
             }
         }
 
+        public static int SlowdownTrapPending = 0;
+
         private static void HandleSession(string data)
         {
             string[] parts = data.Split('|');
@@ -1603,6 +1701,9 @@ namespace CloneDroneAP
             ScrapCollector.Configure(CurrentGoal == "scrap_collector", sessionRaw / 10, newRun);
             KeysReceived = 0;
             LockedStep = 0;
+            ArmorTrapReceived = 0;
+            SlowdownTrapReceived = 0;
+            if (newRun) { ArmorTrapFired = 0; SlowdownTrapFired = 0; ArmorTrapPending = 0; SlowdownTrapPending = 0; }
             int sessionPrice;
             MaxShopDiscount = (parts.Length >= 5 && int.TryParse(parts[4].Trim(), out sessionPrice))
                 ? Mathf.Clamp(sessionPrice, 1, 5)
@@ -1698,6 +1799,25 @@ namespace CloneDroneAP
             if (itemName == "Progressive Min+Max Scrap Boost") { ScrapCollector.MinMaxBoostCount++; return; }
             if (itemName == "Small Min Scrap Boost") { ScrapCollector.SmallMinBoostCount++; return; }
             if (itemName == "Small Max Scrap Boost") { ScrapCollector.SmallMaxBoostCount++; return; }
+
+            // Le client renvoie TOUS les items à chaque (re)connexion : on ne déclenche que ceux jamais déclenchés
+            if (itemName == "Armor Trap")
+            {
+                ArmorTrapReceived++;
+                if (ArmorTrapReceived > ArmorTrapFired) { ArmorTrapFired++; ArmorTrapPending++; }
+                return;
+            }
+
+            if (itemName == "Slowdown Trap")
+            {
+                SlowdownTrapReceived++;
+                if (SlowdownTrapReceived > SlowdownTrapFired)
+                {
+                    SlowdownTrapFired++;
+                    SlowdownTrapPending++;   // déclenché par Update, en combat seulement
+                }
+                return;
+            }
 
             if (itemName == "Small Scrap")
             {
@@ -2077,7 +2197,9 @@ namespace CloneDroneAP
                 int maxDiscount = Plugin.MaxShopDiscount;
                 int discount = Plugin.EffectiveShopDiscount;
                 int discountedMultiplier = Mathf.Max(1, maxDiscount - discount);
-                if (discount >= maxDiscount)
+                bool maxedDiscount = discount >= maxDiscount;
+
+                if (maxedDiscount)
                 {
                     __result = 1;
                 }
@@ -2089,7 +2211,7 @@ namespace CloneDroneAP
                 if (Plugin.OverpricedShop != 0 && __instance != null
                     && Plugin.OverpricedShop_map.Contains(UpgradeLevels.ToClass(__instance.UpgradeType, __instance.Level)))
                 {
-                    __result += 3;
+                    __result += maxedDiscount ? 2 : 3;
                 }
             }
         }
@@ -2604,6 +2726,7 @@ namespace CloneDroneAP
         static void Prefix(EnemyFactory __instance, ref Transform enemyPrefab)
         {
             if (enemyPrefab == null) return;
+            if (RiderSpawnGuard.SkipHijack) return;
 
             Character charComp = enemyPrefab.GetComponent<Character>();
             if (charComp == null) return;
@@ -2978,6 +3101,90 @@ namespace CloneDroneAP
         }
     }
 
+    public static class RiderSpawnGuard
+    {
+        public static bool SkipHijack = false;
+    }
+
+    // Doggos & co. remplacent le rider par un SawDog/Spidertron/etc. qui ne peut pas monter => NullReferenceException dans SpawnRider.
+    // On remplace SpawnRider par une version sûre : si le rider remplacé ne peut pas monter, on respawn le rider d'origine.
+    [HarmonyPatch(typeof(RidableCharacter), "SpawnRider")]
+    public class SafeSpawnRiderPatch
+    {
+        private static readonly FieldInfo PreviousRiderField = AccessTools.Field(typeof(RidableCharacter), "_previousRiderType");
+
+        static bool Prefix(RidableCharacter __instance, EnemyType riderEnemyType, bool isAlliedWithPlayer, ref FirstPersonMover __result)
+        {
+            __result = null;
+            if (__instance == null || PreviousRiderField == null) return true; // repli : méthode d'origine
+
+            EnemyType previous = (EnemyType)PreviousRiderField.GetValue(__instance);
+            if (previous == riderEnemyType) return false;
+            PreviousRiderField.SetValue(__instance, riderEnemyType);
+
+            FirstPersonMover mount = __instance.GetComponent<FirstPersonMover>();
+            if (mount == null) return false;
+
+            if (mount.HasCharacterRiding())
+                mount.DestroyRidingCharacter();
+
+            GameFlowManager flow = Singleton<GameFlowManager>.Instance;
+            if (flow != null && flow.IsInEditorMode())
+                Singleton<GlobalEventManager>.Instance.Dispatch(GlobalEvents.LevelEditorEnemySpawned);
+
+            if (riderEnemyType == EnemyType.None) return false;
+
+            FirstPersonMover rider = TrySpawnRider(__instance, riderEnemyType, false);
+            if (rider == null) rider = TrySpawnRider(__instance, riderEnemyType, true);
+            if (rider == null)
+            {
+                Plugin.Log.LogWarning("[AP] SpawnRider: aucun rider valide pour " + riderEnemyType + " sur " + __instance.name);
+                return false;
+            }
+
+            if (Singleton<AIManager>.Instance != null)
+                Singleton<AIManager>.Instance.OnEnemySpawnedWhileCombatActive(rider.transform);
+
+            rider.IsPlayerTeam = isAlliedWithPlayer;
+            rider.StartRiding(mount);
+            __result = rider;
+            return false;
+        }
+
+        private static FirstPersonMover TrySpawnRider(RidableCharacter mount, EnemyType type, bool skipHijack)
+        {
+            if (Singleton<EnemyFactory>.Instance == null) return null;
+
+            Transform spawned = null;
+            RiderSpawnGuard.SkipHijack = skipHijack;
+            try
+            {
+                spawned = Singleton<EnemyFactory>.Instance.SpawnEnemy(type, mount.transform.position, Vector3.zero);
+            }
+            finally
+            {
+                RiderSpawnGuard.SkipHijack = false;
+            }
+            if (spawned == null) return null;
+
+            FirstPersonMover rider = spawned.GetComponent<FirstPersonMover>();
+            if (rider != null && rider.CanRideOthers()) return rider;
+
+            Character ch = spawned.GetComponent<Character>();
+            if (ch != null && ch.IsAttachedAndAlive()) BoltNetwork.Destroy(spawned.gameObject);
+            else UnityEngine.Object.Destroy(spawned.gameObject);
+            return null;
+        }
+
+        static System.Exception Finalizer(System.Exception __exception, ref FirstPersonMover __result)
+        {
+            if (__exception == null) return null;
+            Plugin.Log.LogError("[AP] SpawnRider error ignored: " + __exception);
+            __result = null;
+            return null;
+        }
+    }
+
     [HarmonyPatch(typeof(FirstPersonMover), "StartRiding")]
     public class BlockInvalidRidingPatch
     {
@@ -3035,7 +3242,6 @@ namespace CloneDroneAP
         {
             if (__exception == null) return null;
 
-            Plugin.Log.LogWarning("[AP] Speech coroutine error ignored: " + __exception.Message);
             var mgr = Singleton<SpeechAudioManager>.Instance;
             if (mgr != null)
                 AccessTools.Field(typeof(SpeechAudioManager), "_loadingClipFromResources")?.SetValue(mgr, false);

@@ -8,7 +8,7 @@ from .items import (
     UPGRADE_GLOBAL_UNGROUPED, UPGRADE_PER_STEP_GROUPED, UPGRADE_PER_STEP_UNGROUPED,
     shop_discount_step_name, MAX_SKILLPOINT_PRICE, KEY_ITEM, key_count, roll_filler_name,
     SCRAP_PROGRESSION_ITEMS, SCRAP_ONLY_FILLERS, scrap_item_copies, SCRAP_FORCED_ITEMS, scrap_forced_copies,
-    SMALL_SCRAP, SMALL_SCRAP_LOCATION_THRESHOLD, SMALL_SCRAP_WEIGHT, FILLER_CAPS,
+    SMALL_SCRAP, SMALL_SCRAP_LOCATION_THRESHOLD, SMALL_SCRAP_WEIGHT, FILLER_CAPS, roll_trap_name,
 )
 from .locations import (
     location_table, GOAL_LEVELS, get_active_location_names, get_level_names_by_step, LOCATION_STEP, LOCATION_UPGRADE,
@@ -22,6 +22,7 @@ from .options import (
     CloneDroneGoal, Steps, UpgradeMode, StepIsStepLocked, MultiStepKeys, StepKeyLocation, StepShopDiscountPerStep,
     ScrapAnywhere, HowMuchScrap, ScrapScale, LocationPerScrapPercent, ScrapEarlyChecks,
 )
+from .options import FillerArmorTrap, FillerSlowdownTrap
 from .options import CloneDroneOptions, FillerComboTime, ScrapCoop, FillerFreeClone, FillerScrap, FillerNextUpgradeFree, FillerStartWithArmor, FillerInfiniteArmor, FillerEnergyBoost, FillerWeaponBoost, Normal, Inferno, Sprinter, Raptor, TotallyRandom, Armor, LevelUp, EasyMode, Undead, Doggos, Summoners, ConfusionInferno, ConfusionSprinter, ConfusionRaptor, ConfusionTotallyRandom, ConfusionArmor, ConfusionLevelUp, ConfusionEasyMode, ConfusionUndead, ConfusionDoggos, ConfusionSummoners
 from .steps import plan_step_items, GLOBAL_PRIORITY
 from .logic import stuck_prefills
@@ -77,7 +78,7 @@ class CloneDroneWeb(WebWorld):
             MultiStepKeys, StepKeyLocation, StepShopDiscountPerStep,
         ]),
         OptionGroup("Scrap Collector", [ScrapAnywhere, HowMuchScrap, ScrapScale, LocationPerScrapPercent, ScrapEarlyChecks, ScrapCoop]),
-        OptionGroup("Filler", [FillerFreeClone, FillerNextUpgradeFree, FillerStartWithArmor, FillerInfiniteArmor, FillerEnergyBoost, FillerWeaponBoost, FillerScrap, FillerComboTime]),
+        OptionGroup("Filler", [FillerFreeClone, FillerNextUpgradeFree, FillerStartWithArmor, FillerInfiniteArmor, FillerEnergyBoost, FillerWeaponBoost, FillerScrap, FillerComboTime, FillerArmorTrap, FillerSlowdownTrap]),
         OptionGroup("Scenario", [Normal, Inferno, Sprinter, Raptor, TotallyRandom, Armor, LevelUp, EasyMode, Undead, Doggos, Summoners]),
         OptionGroup("Confusion", [ConfusionInferno, ConfusionSprinter, ConfusionRaptor, ConfusionTotallyRandom, ConfusionArmor, ConfusionLevelUp, ConfusionEasyMode, ConfusionUndead, ConfusionDoggos, ConfusionSummoners]),
     ]
@@ -341,6 +342,10 @@ class CloneDroneWorld(World):
         # Variantes : 33 % des "3 Start With Armor" / "60s of Infinite Armor" deviennent leur version x2,
         # 20 % des "Scrap" deviennent "Big Scrap". Elles n'ont pas d'option : elles n'existent que si leur filler de base est actif.
         # Plafond par filler (Free Clone, Weapon Boost, Energy Boost : 100 chacun) : au-delà, le tirage devient un "Small Scrap"
+        # Traps : après le plafond, chaque filler a X % de chance d'être remplacé par un Armor / Slowdown Trap
+        # (2X % pour un Small Scrap, cf. roll_trap_name). Ce sont des pourcentages, pas des poids.
+        armor_pct = int(self.options.filler_armor_trap.value)
+        slowdown_pct = int(self.options.filler_slowdown_trap.value)
         made = Counter()
         result = []
         for n in names:
@@ -350,7 +355,8 @@ class CloneDroneWorld(World):
                     n = SMALL_SCRAP
                 else:
                     made[n] += 1
-            result.append(roll_filler_name(n, self.random))
+            n = roll_filler_name(n, self.random) if n != SMALL_SCRAP else n
+            result.append(roll_trap_name(n, armor_pct, slowdown_pct, self.random))
         return result
 
     def _scrap_item_counts(self) -> Dict[str, int]:
